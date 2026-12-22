@@ -14,12 +14,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec"
-	"github.com/nwverse/persona/server/internal/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/prompts"

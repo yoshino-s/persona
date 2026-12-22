@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhooks"
 	"github.com/nwverse/persona/server/internal/machineops/doctor"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhooks"
 )
 
 func TestCodexHooksFileIssuesLocalValidation(t *testing.T) {
