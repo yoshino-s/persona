@@ -878,6 +878,10 @@ func (s *Service) handleFallback(pattern string, fn http.HandlerFunc) {
 func (s *Service) Routes() []string { return s.moduleRuntime.Current().Routes() }
 
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		s.prefs.profileFlight.Invalidate()
+		defer s.prefs.profileFlight.Invalidate()
+	}
 	if err := s.deletedConversationRequest(r); err != nil {
 		apierr.Call(w, err)
 		return

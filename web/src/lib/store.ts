@@ -26,6 +26,7 @@ import { dueMarks, heldRows, liveMarks, markOver, newMark, nextDue, seenCopy, se
 import { manualRead, onManualReadChange } from "./manual-read";
 import { probeEdge } from "./edge-auth";
 import { api, ApiError, CLIENT_FEATURES, CLIENT_PONG_TIMEOUT, CLIENT_PLATFORM, CLIENT_PROTOCOL, CLIENT_VERSION, enc, errorText, getToken, isCompatCode, isTemporaryViewSession, isWriteBlockedByCompat, MIN_HUB_PROTOCOL, noteClientCompatRefusal, notifyUnauthorized, onClientCompatRefusal, resetClientCompatRefusal, credentialOwner, invalidateInFlightGets, onCredentialChange, sessionPath, type ClientCompatCode, type ClientCompatRefusal } from "./api";
+import { ListBackoff } from "./read-backoff";
 import { takeEarlyAssistant } from "./early-reads";
 import { clientInstance, helloDeviceId } from "./device-id";
 import { currentLanguage, t } from "../i18n";
@@ -2529,7 +2530,7 @@ async function readTodosByDomains(dedupe: boolean, _kept: { etag: string } | nul
           // include=owner_rows keeps the closed owner-only rows and mints a cursor bound to that projection; the
           // matching loadOlderClosed replay sends the same include (the server rejects a cursor across projections).
           query: { filter: "closed", limit: TODO_LIST_CLOSED_LIMIT, include: TASK_INCLUDE_OWNER_ROWS },
-          dedupe: false,
+          dedupe,
           headers: stampedHeaders(manager),
         });
         for (const summary of Array.isArray(closedPage.tasks) ? closedPage.tasks : []) {
@@ -2613,6 +2614,7 @@ export function applyScopedTodoBoard(scopedTodoBoard: NonNullable<State["scopedT
 
 const todosAsked = numbered("/todos");
 const assistantAsked = numbered("/assistant");
+const readBackoff = new ListBackoff();
 
 // The unmodified 200 body and its validator, partitioned by credential and route ("" for the default).
 type KeptAssistant = { owner: string; manager: string; etag: string; body: AssistantInfo; view?: AssistantInfo };
@@ -2635,13 +2637,14 @@ function readMissingConversations(total: number) {
     missingReadFor = undefined;
     return;
   }
-  if (missingReadFor === total) return;
+  if (missingReadFor === total || readBackoff.remainingMs("/assistant") > 0) return;
   missingReadFor = total;
-  void refreshAssistant().catch(() => {});
+  void refreshAssistant({ coalesce: true }).catch(() => {});
 }
 
 function clearAssistantReads() {
   missingReadFor = undefined;
+  readBackoff.reset("/assistant");
   keptAssistants.clear();
   sidebarUpdates.clear();
   shownAssistantRead = undefined;
@@ -2924,6 +2927,7 @@ export function todosPushed() {
       () => todoReadsChanged("detail"),
       () => domainBackbone ? "/tasks/revision" : "/todos/revision",
       () => !domainBackbone,
+      () => readBackoff.remainingMs("/todos"),
     ]);
   });
 }
@@ -2935,6 +2939,7 @@ export function refreshTodos(opts?: { coalesce?: boolean; invalidate?: boolean; 
 /** The read result is for ensureTodo; the public refresh keeps its historical void result. */
 async function refreshTodosApplied(opts?: { coalesce?: boolean; invalidate?: boolean; invalidateDetails?: boolean }): Promise<boolean> {
   if (opts?.invalidate) {
+    readBackoff.reset("/todos");
     todosAsked.forget();
     keptTodos = null;
   }
@@ -2947,12 +2952,14 @@ async function refreshTodosApplied(opts?: { coalesce?: boolean; invalidate?: boo
   const asked = todosAsked.ask(() => readTodos(opts?.coalesce === true));
   try {
     const read = await asked.answer;
+    readBackoff.recordSuccess("/todos");
     if (asked.fresh()) {
       applyTodos(read);
       todoReadsChanged();
       applied = true;
     }
   } catch (reason) {
+    readBackoff.recordFailure("/todos", reason);
     if (!asked.fresh()) return false;
     if (reason instanceof ApiError && reason.status === 404) {
       keptTodos = null;
@@ -3179,6 +3186,7 @@ export async function refreshAssistant(opts?: { coalesce?: boolean; reconcile?: 
   const from = pageOf();
   const reconcile = opts?.reconcile;
   if (reconcile && (!reconcile.current() || shownManager() !== reconcile.manager)) return false;
+  if (reconcile) readBackoff.reset("/assistant");
   if (!state.assistant) {
     const kept = currentAssistantSnapshot(from);
     restoredAssistant = kept ? { page: from, manager: kept.manager } : null;
@@ -3279,8 +3287,10 @@ async function readAssistant(from: string, coalesce: boolean, reconcile?: Assist
     acceptDictation?.(assistant);
     showAssistant(assistant, true, accepted, owner);
     reconcile?.accept(assistant);
+    readBackoff.recordSuccess("/assistant");
     return true;
   } catch (err) {
+    readBackoff.recordFailure("/assistant", err);
     if (fresh()) {
       set({ assistantError: errorText(err) });
     }
@@ -3316,6 +3326,7 @@ onManagerChoice(() => {
   const same = page === drawnPage.page && (drawnPage.manager === null || manager === null || manager === drawnPage.manager);
   drawnPage = { page, manager };
   if (same) return;
+  readBackoff.reset("/assistant");
   resetSeenVisit();
   assistantAsked.forget();
   restoredAssistant = null;
@@ -3527,6 +3538,7 @@ function resendSeen() {
 
 export function reset() {
   invalidateInFlightGets();
+  readBackoff.reset();
   resetAgentsDisplay();
   resetClientCompatRefusal();
   resetSeenVisit();

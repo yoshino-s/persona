@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
-import { api, errorText } from "../../lib/api";
+import { api, errorText, isAbort } from "../../lib/api";
 import { dropPick, NEW_CONVERSATION, pickedEffort, pickedExecutionRoute, pickedLauncher, pickedModel, pickedServiceTier } from "../../lib/assistant-chat";
 import { ASSISTANT_START_SERVICE_TIER_FEATURE } from "../../lib/assistant-models";
 import { COMPOSER_INPUT } from "../../lib/dock-focus";
@@ -11,7 +11,7 @@ import { noteSent } from "../../lib/outbox";
 import { navigate } from "../../lib/router";
 import { hubHas, onHubEvent, useStore } from "../../lib/store";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
-import { HEALTH_TRACK, listTracks, loadTracks, useTrack, type Track } from "../../lib/tracks";
+import { HEALTH_TRACK, listSpaceConversations, listTracks, loadTracks, resetSpaceConversationsBackoff, spaceConversationsBackoffMs, useTrack, type Track } from "../../lib/tracks";
 import type { AssistantInfo, Session } from "../../lib/types";
 import { Button, Dialog, IconButton, Loading, Menu, toast, useMenu } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -46,10 +46,31 @@ function useHealthConversations() {
   const [error, setError] = useState("");
   const seq = useRef(0);
   const lookedUp = useRef(new Set<string>());
-  const load = useCallback(async () => {
+  const abortRef = useRef<AbortController | null>(null);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const load = useCallback(async (force = false) => {
+    if (!force) {
+      const wait = spaceConversationsBackoffMs(HEALTH_SPACE);
+      if (wait > 0) {
+        if (retryTimer.current === undefined) {
+          retryTimer.current = setTimeout(() => {
+            retryTimer.current = undefined;
+            void load(false);
+          }, wait);
+        }
+        return;
+      }
+    }
+    if (retryTimer.current !== undefined) {
+      clearTimeout(retryTimer.current);
+      retryTimer.current = undefined;
+    }
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
     const n = ++seq.current;
     try {
-      const a = await api<Partial<Pick<AssistantInfo, "machine_id" | "conversations" | "main_session_id">>>(`/assistant?space=${HEALTH_SPACE}`);
+      const a = await listSpaceConversations(HEALTH_SPACE, { signal: ac.signal, force });
       if (n !== seq.current) return;
       for (const c of a.conversations ?? []) noteConversation(c.session_id, undefined);
       setList(a.conversations ?? []);
@@ -57,17 +78,18 @@ function useHealthConversations() {
       setMainSid(a.main_session_id);
       setError("");
     } catch (e) {
-      if (n !== seq.current) return;
+      if (n !== seq.current || isAbort(e)) return;
       setError(errorText(e));
     }
   }, []);
   useEffect(() => {
-    void load();
+    void load(false);
     // read again on every hello or settled default-manager move: one that failed while the hub was away, or the space moved meanwhile
     const stops = [
-      onHubEvent("hello", () => void load()),
+      onHubEvent("hello", () => void load(false)),
       onDefaultManager((was) => {
         if (!was.settled) return;
+        resetSpaceConversationsBackoff(HEALTH_SPACE);
         seq.current++;
         lookedUp.current.clear();
         setCreated(null);
@@ -75,12 +97,18 @@ function useHealthConversations() {
         setMid(undefined);
         setMainSid(undefined);
         setError("");
-        void load();
+        void load(true);
       }),
     ];
     return () => {
       seq.current++;
       stops.forEach((stop) => stop());
+      abortRef.current?.abort();
+      abortRef.current = null;
+      if (retryTimer.current !== undefined) {
+        clearTimeout(retryTimer.current);
+        retryTimer.current = undefined;
+      }
     };
   }, [load]);
   // the live sessions of the space's machine bring their titles and last lines
@@ -107,7 +135,8 @@ function useHealthConversations() {
     }
     return newestFirst([...by.values()]);
   }, [list, live, manager, created]);
-  return { list: merged, mainSid, mid: mid ?? created?.machine_id, error, reload: load, setCreated };
+  const reload = useCallback(() => load(true), [load]);
+  return { list: merged, mainSid, mid: mid ?? created?.machine_id, error, reload, setCreated };
 }
 
 export function HealthWorkspace({ sid, fresh, at, onToggleSidebar, starterDraftKey, onStarterDraftKey }: {

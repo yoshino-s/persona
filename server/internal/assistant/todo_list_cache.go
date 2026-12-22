@@ -3,7 +3,6 @@ package assistant
 import (
 	"context"
 	"net/http"
-	"sync"
 
 	"github.com/nwverse/persona/server/internal/assistant/task/routes"
 	"github.com/nwverse/persona/server/internal/assistant/todolist"
@@ -53,48 +52,15 @@ func (s *Service) observeTodoDirectionAliases(ctx context.Context, rows []listed
 	}
 }
 
-// todoListResponseCache is the to-do list's kept answers (todolist.Replies) under mu, the builds of them under way
+// todoListResponseCache is the to-do list's kept answers (todolist.FlightCache), the builds of them under way
 // (each query is built once: a request for one another request is building waits for it), and the projections read
 // beside them.
 type todoListResponseCache struct {
-	mu       sync.Mutex
-	replies  todolist.Replies[todoListQuery]
-	active   map[todoListQuery]chan struct{}
+	replies  todolist.FlightCache[todoListQuery]
 	sessions *todolist.SessionSnapshots
 	board    todolist.Projection[*modapi.WorkspaceBoard]
 	history  todolist.Projection[[]workspaceHistoryRow]
 	tasks    todolist.Projection[routes.ListSnapshot]
-}
-
-func (cache *todoListResponseCache) begin(ctx context.Context, key todoListQuery) (*todolist.Reply, func(*todolist.Reply)) {
-	for ctx.Err() == nil {
-		cache.mu.Lock()
-		if ready := cache.active[key]; ready != nil {
-			cache.mu.Unlock()
-			select {
-			case <-ready:
-			case <-ctx.Done():
-			}
-			continue
-		}
-		if cache.active == nil {
-			cache.active = make(map[todoListQuery]chan struct{})
-		}
-		ready := make(chan struct{})
-		cache.active[key] = ready
-		entry := cache.replies.Entry(key)
-		cache.mu.Unlock()
-		return entry, func(reply *todolist.Reply) {
-			cache.mu.Lock()
-			defer cache.mu.Unlock()
-			if reply != entry {
-				cache.replies.Replace(key, reply)
-			}
-			delete(cache.active, key)
-			close(ready)
-		}
-	}
-	return nil, nil
 }
 
 func (s *Service) todoListSource(ctx context.Context) todolist.Source {
@@ -111,5 +77,5 @@ func (s *Service) serveCachedTodoList(w http.ResponseWriter, r *http.Request, ke
 	cache := &s.todoListResponses
 	source := s.todoListSource(r.Context())
 	source.Serve(w, r, r.Header.Get(RoleHeader), !key.paged, cache.replies.Stats(), s.logf,
-		func(ctx context.Context) (*todolist.Reply, func(*todolist.Reply)) { return cache.begin(ctx, key) }, build)
+		func(ctx context.Context) (*todolist.Reply, func(*todolist.Reply)) { return cache.replies.Begin(ctx, key) }, build)
 }

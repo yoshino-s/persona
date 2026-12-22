@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/assistant/checkpointfork"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
+	"github.com/nwverse/persona/server/internal/assistant/custody/custodyadapt"
 	"github.com/nwverse/persona/server/internal/assistant/decisionbrief"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchguard"
@@ -2519,6 +2520,9 @@ func (s *Service) findAgentFor(ctx context.Context, callerMachine, callerSession
 		wantMachine, hasWantMachine = s.machineByName(ctx, machine)
 	}
 	for _, m := range s.devices(ctx) {
+		if ctx.Err() != nil {
+			return Device{}, proto.Session{}, ctx.Err()
+		}
 		if machine != "" {
 			if !hasWantMachine || wantMachine.ID != m.ID {
 				continue
@@ -2533,6 +2537,9 @@ func (s *Service) findAgentFor(ctx context.Context, callerMachine, callerSession
 			continue
 		}
 		for _, c := range list {
+			if ctx.Err() != nil {
+				return Device{}, proto.Session{}, ctx.Err()
+			}
 			matchesID := c.SessionID == id || strings.HasPrefix(c.SessionID, id)
 			matchesAlias := !matchesID && slices.Contains(c.Aliases(), id)
 			if !matchesID && !matchesAlias {
@@ -2588,6 +2595,9 @@ func (s *Service) findAgentFor(ctx context.Context, callerMachine, callerSession
 		return Device{}, proto.Session{}, agentListUnavailableErr(cmp.Or(listErrDev.Name, listErrDev.ID), id, listErr)
 	}
 	for _, m := range searched {
+		if ctx.Err() != nil {
+			return Device{}, proto.Session{}, ctx.Err()
+		}
 		if s.probeUnlistedSession(ctx, m.ID, id, true) != sessionPresenceMissing {
 			return Device{}, proto.Session{}, agentStateUnknownErr(cmp.Or(m.Name, m.ID), id)
 		}
@@ -2708,7 +2718,14 @@ func (s *Service) describeAgentsPage(ctx context.Context, callerMachine, self, s
 		want, wanted = s.machineByName(ctx, machine)
 	}
 	callerIsLead := callerSpace != "" && self != "" && !s.isMain(ctx, self) && s.canGovern(ctx, self, supervisionstore.NewTarget(callerSpace, "", ""))
+	var callerRecord custodyadapt.Record
+	if self != "" {
+		callerRecord = s.custodyCallerRecord(ctx, callerMachine, self)
+	}
 	for _, m := range s.devices(ctx) {
+		if ctx.Err() != nil {
+			return ""
+		}
 		if machine != "" && (!wanted || want.ID != m.ID) {
 			continue
 		}
@@ -2723,6 +2740,9 @@ func (s *Service) describeAgentsPage(ctx context.Context, callerMachine, self, s
 		}
 		list, muted, _ := s.sessionsMuted(ctx, m.ID)
 		for _, c := range list {
+			if ctx.Err() != nil {
+				return ""
+			}
 			if c.HiddenByDirectory() || c.IsDeleted() {
 				continue
 			}
@@ -2743,44 +2763,18 @@ func (s *Service) describeAgentsPage(ctx context.Context, callerMachine, self, s
 			if c.Assistant || s.isBackgroundSession(ctx, c.SessionID) {
 				continue
 			}
-			isMine := self != "" && s.custodyIsDescendant(ctx, callerMachine, self, m.ID, c.SessionID)
-			hasCustody := isMine
-			if !hasCustody && (c.IsSubagent || c.FoldedUnder() != "" || c.IsCodexSubagent()) {
-				_, hasCustody = s.custodyChain(ctx, m.ID, c.SessionID)
-			}
-			if c.IsCodexSubagent() && !hasCustody {
-				continue
-			}
-			include := false
-			switch scope {
-			case "mine":
-				include = isMine
-			case "space":
-				if callerSpace != "" {
-					if isMine || targetSpace == callerSpace && (hasCustody || !c.IsSubagent && c.FoldedUnder() == "") {
-						include = true
-					} else if callerIsLead && s.custodyAuthorize(ctx, callerMachine, self, m.ID, c.SessionID, targetSpace, custody.ActionList()).Allows() {
-						include = true
-					} else if s.custodySpaceOfAgent(ctx, m.ID, c.SessionID) == callerSpace {
-						include = true
-					}
-				} else {
-					include = isMine || (targetSpace == "" && (hasCustody || !c.IsSubagent && c.FoldedUnder() == ""))
-				}
-			case "default_space":
-				include = isMine || (targetSpace == callerSpace && !c.IsSubagent && c.FoldedUnder() == "")
-			default: // "all"
-				if isMine {
-					include = true
-				} else if explicitSpace && targetSpace != callerSpace {
-					include = false
-				} else if c.IsSubagent || c.FoldedUnder() != "" {
-					include = hasCustody
-				} else {
-					include = true
+			var main string
+			var facts custodyadapt.Facts
+			isFolded := c.FoldedUnder() != ""
+			needCustody := self != "" || c.IsSubagent || isFolded || c.IsCodexSubagent() || (scope == "space" && callerSpace != "" && targetSpace != callerSpace)
+			if needCustody {
+				main, facts = s.custodyFacts(ctx, m.ID, c.SessionID)
+				if ctx.Err() != nil {
+					return ""
 				}
 			}
-			if !include {
+			target := custodyadapt.Record{Kind: db.CustodyParentAgent, Machine: m.ID, Session: c.SessionID}
+			if !facts.IncludeAgent(main, callerRecord, target, self != "", callerIsLead, explicitSpace, c.IsSubagent, isFolded, c.IsCodexSubagent(), scope, callerSpace, targetSpace, func(id string) (string, bool) { return s.selfSpace(ctx, id) }) {
 				continue
 			}
 			c.State = c.FoldedState()

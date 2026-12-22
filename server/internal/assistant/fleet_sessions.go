@@ -878,6 +878,9 @@ func (s *Service) listedRowLedger(ctx context.Context, machine string, row proto
 
 // listedSessions are the sessions machine's node lists, each as the apps get it (listedSession, for the whole list, folded as the last complete list was): sessions without the rows only the archive keeps, for a reader of what runs on a machine. Those rows are offline, and every record of the machine is one (they only grow). Without the fleet in this process it is sessions, archive rows and all.
 func (s *Service) listedSessions(ctx context.Context, machine string) ([]proto.Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !s.fleetOn() || machine == DeviceAll {
 		return s.sessions(ctx, machine)
 	}
@@ -890,8 +893,11 @@ func (s *Service) listedSessions(ctx context.Context, machine string) ([]proto.S
 	if !known {
 		return nil, errUnknownSessionList
 	}
-	list, err := s.archivedListed(context.Background(), m.ID, list, mark)
+	list, err := s.archivedListed(ctx, m.ID, list, mark)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		s.logf("load agent archives: %v", err)
 	}
 	for i := range list {

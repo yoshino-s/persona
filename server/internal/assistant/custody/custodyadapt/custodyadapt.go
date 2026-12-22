@@ -16,6 +16,9 @@ const (
 	kindSession      = "session"
 	kindLead         = "lead"
 	kindMain         = "main"
+	// unsetMain is a non-matching placeholder used when Settings.Main is unset (for example in unit tests),
+	// so direct custody parents and space leads still authorize without matching any real conversation.
+	unsetMain = "\x00unset-main"
 )
 
 // Record is one party as plain data: Kind "conversation" (Session is the conversation id, Machine empty) or "agent"
@@ -84,6 +87,9 @@ func (f *Facts) ResolveConversation(main, conversation string) outcome.Of[custod
 // Authorize evaluates custody.Authorize for caller acting on target (in optional targetSpace) under main.
 // Invalid inputs fail closed as AccessSpaceDefault for read/list or AccessConfirm for mutating actions.
 func (f *Facts) Authorize(main string, caller, target Record, targetSpace string, action custody.Action) custody.Access {
+	if main == "" {
+		main = unsetMain
+	}
 	top, tf := outcome.Unpack(custody.ParseConversationID(main))
 	p, pf := outcome.Unpack(Party(caller))
 	c, cf := outcome.Unpack(agentref.ParseRef(target.Machine, target.Session))
@@ -100,6 +106,110 @@ func (f *Facts) Authorize(main string, caller, target Record, targetSpace string
 		}
 	}
 	return custody.Authorize(custody.NewLedger(top, f.links, f.rooms), p, custody.NewTarget(c, sp), action)
+}
+
+// IsDescendant reports whether child is caller's own custody descendant under main (never matching
+// another conversation's agent solely via main's global level-4 fallback).
+func (f *Facts) IsDescendant(main string, caller, child Record) bool {
+	if main == "" {
+		main = unsetMain
+	}
+	chain, fail := outcome.Unpack(f.Resolve(main, child))
+	if fail != nil {
+		return false
+	}
+	hasNonMainOwner := false
+	for _, lvl := range Levels(chain) {
+		switch lvl.Kind {
+		case kindAgent:
+			if caller.Kind == kindAgent && caller.Machine == lvl.Machine && caller.Session == lvl.Session {
+				return true
+			}
+		case kindSession, kindLead:
+			hasNonMainOwner = true
+			if caller.Kind == kindConversation && caller.Session == lvl.Session {
+				return true
+			}
+		case kindMain:
+			if !hasNonMainOwner && caller.Kind == kindConversation && caller.Session == lvl.Session {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// SpaceOfAgent returns the space of the dispatching conversation on child's custody chain, or "".
+func (f *Facts) SpaceOfAgent(main string, child Record, spaceOf func(string) (string, bool)) string {
+	if main == "" {
+		main = unsetMain
+	}
+	chain, fail := outcome.Unpack(f.Resolve(main, child))
+	if fail != nil {
+		return ""
+	}
+	for _, lvl := range Levels(chain) {
+		if lvl.Kind == kindSession || lvl.Kind == kindLead {
+			if sp, ok := spaceOf(lvl.Session); ok && sp != "" {
+				return sp
+			}
+		}
+	}
+	return ""
+}
+
+// Covers reports whether chain covers caller.
+func Covers(chain custody.Chain, caller Record) bool {
+	party, fail := outcome.Unpack(Party(caller))
+	return fail == nil && chain.Covers(party)
+}
+
+// IncludeAgent decides whether target belongs in an agents_list result for caller/scope using one
+// already-loaded Facts snapshot (avoiding repeated custody walks per session).
+func (f *Facts) IncludeAgent(
+	main string,
+	caller, target Record,
+	hasCaller, callerIsLead, explicitSpace, isSubagent, isFolded, isCodexSubagent bool,
+	scope, callerSpace, targetSpace string,
+	spaceOf func(string) (string, bool),
+) bool {
+	isMine := hasCaller && f.IsDescendant(main, caller, target)
+	hasCustody := isMine
+	if !hasCustody && (isSubagent || isFolded || isCodexSubagent) {
+		_, fail := outcome.Unpack(f.Resolve(main, target))
+		hasCustody = fail == nil
+	}
+	if isCodexSubagent && !hasCustody {
+		return false
+	}
+	switch scope {
+	case "mine":
+		return isMine
+	case "space":
+		if callerSpace != "" {
+			if isMine || targetSpace == callerSpace && (hasCustody || !isSubagent && !isFolded) {
+				return true
+			}
+			if callerIsLead && f.Authorize(main, caller, target, targetSpace, custody.ActionList()).Allows() {
+				return true
+			}
+			return f.SpaceOfAgent(main, target, spaceOf) == callerSpace
+		}
+		return isMine || (targetSpace == "" && (hasCustody || !isSubagent && !isFolded))
+	case "default_space":
+		return isMine || (targetSpace == callerSpace && !isSubagent && !isFolded)
+	default:
+		if isMine {
+			return true
+		}
+		if explicitSpace && targetSpace != callerSpace {
+			return false
+		}
+		if isSubagent || isFolded {
+			return hasCustody
+		}
+		return true
+	}
 }
 
 // Party is a conversation (kind conversation, named by its session alone) or an agent session (kind agent) as a

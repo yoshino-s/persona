@@ -296,6 +296,7 @@ func (s *Service) tracksChanged() { s.invalidateTracks("", "") }
 // Invalidate and detach the waiting readers together, before a fresh listing
 // can subscribe to the new revision. A failed write only drops cached rows.
 func (s *Service) invalidateTracks(slug, kind string) {
+	s.prefs.profileFlight.Invalidate()
 	s.directionTreeSoon()
 	s.directions.seats.Invalidate()
 	r := &s.trackReg

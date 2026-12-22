@@ -129,3 +129,38 @@ func TestRungsKeepIntermediateAgents(t *testing.T) {
 		t.Fatalf("the asker is a rung of its own card: %+v", got)
 	}
 }
+
+func TestFactsDescendantSpaceAndIncludeAgent(t *testing.T) {
+	f := world()
+	if !f.IsDescendant("main", conversation("research"), agent("helper")) {
+		t.Error("dispatcher should own nested helper")
+	}
+	if !f.IsDescendant("main", conversation("lead"), agent("helper")) {
+		t.Error("space lead should own space member helper")
+	}
+	if f.IsDescendant("main", conversation("main"), agent("helper")) {
+		t.Error("main must not match another conversation's agent as direct descendant")
+	}
+	spaceOf := func(id string) (string, bool) {
+		if id == "research" || id == "lead" {
+			return "trip", true
+		}
+		return "", false
+	}
+	if got := f.SpaceOfAgent("main", agent("helper"), spaceOf); got != "trip" {
+		t.Fatalf("SpaceOfAgent = %q, want trip", got)
+	}
+	chain := domaintest.Ok(t, f.Resolve("main", agent("helper")))
+	if !custodyadapt.Covers(chain, conversation("lead")) {
+		t.Error("chain should cover space lead")
+	}
+	if !f.IncludeAgent("main", conversation("research"), agent("helper"), true, false, false, true, false, false, "mine", "trip", "", spaceOf) {
+		t.Error("mine scope should include caller's own descendant")
+	}
+	if f.IncludeAgent("main", conversation("writing"), agent("helper"), true, false, false, true, false, false, "mine", "trip", "", spaceOf) {
+		t.Error("mine scope must exclude sibling conversation's descendant")
+	}
+	if !f.IncludeAgent("main", conversation("writing"), agent("helper"), true, false, false, true, false, false, "space", "trip", "", spaceOf) {
+		t.Error("space scope should include agent whose custody chain belongs to callerSpace")
+	}
+}
