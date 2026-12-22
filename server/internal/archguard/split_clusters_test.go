@@ -38,9 +38,9 @@ var movedClusters = []struct {
 	// carry converged into bridgehub.Registry, Entry and the Key/StateAs helpers. runtimehost.go stays as the root side
 	// (the RuntimeHost struct, the bridges field, registerBridges and the typed paseo/orca/cindy/t3code/agy accessors)
 	// and runtimehost_hubwait.go keeps the hub-wait wiring; neither declares a bridgehub export again. W8-2c (#33387)
-	// folded the flat node/bridgehub micro-package into the agentexec domain as agentexec/bridgehub; the cluster stays
-	// out of the node root and the guard now pins its coarse-domain home.
-	{"node", "agentexec/bridgehub", nil, nil},
+	// folded the flat node/bridgehub micro-package into the agentexec domain as node/agentexec/bridgehub; the cluster
+	// stays out of the node root and the guard now pins its coarse-domain home.
+	{"node", "node/agentexec/bridgehub", nil, nil},
 	// The secure per-plugin runtime relay socket, short-lived tickets and namespace/pool (W7-2b #34718, review fixes
 	// #34738), with the flat remote-driver wire in node/agentexec/remotedriver. The root keeps the wiring: plugins.go holds
 	// the runtimeRelay field, plugins_run.go leases and starts a plugin relay, and runtimehost.go resolves the hello.
@@ -70,7 +70,7 @@ var movedClusters = []struct {
 	// The root declares none of the detector exports; registration is composed in nodecmd/node.go
 	// (RegisterBuiltinTerminalDetectors), and node root reaches the arbitrator through agentexec, so no detector name
 	// flows back into the node package.
-	{"node", "agentexec/terminaldetectors", nil, nil},
+	{"node", "node/agentexec/terminaldetectors", nil, nil},
 	// The pure assistant-recovery strategy, next-model selection, fallback-hold/window timing and usage repair (W5-2
 	// #34554). The root keeps the node shell files that adapt the strategy to *Node: assistant_recovery.go,
 	// assistant_model_recovery.go, assistant_fallback_hold.go, assistant_fallback_window.go and assistant_usage.go (the
@@ -136,11 +136,11 @@ var movedClusters = []struct {
 	{"node", "node/agentexec/agy", []string{"agytranscript.go", "modelrun_agy_stat_unix.go",
 		"modelrun_agy_stat_other.go"}, nil},
 	// The Hermdr/ORCA terminal host stream/launch/layout/sessions/watch and the orca close platform files moved into
-	// agentexec/termhost (#34375, #34250). The root keeps hostherdr.go, hostherdrcore*.go, herdrinstall.go,
+	// node/agentexec/termhost (#34375, #34250). The root keeps hostherdr.go, hostherdrcore*.go, herdrinstall.go,
 	// hostorca_procs.go and orca_terminal_close.go as wiring; the W6-5 orca_close_shim*.go forwarders were removed
 	// and hostorca.go/launcher_refresh_darwin.go call termhost directly, so the hostherdr/orca_close stems are
 	// unsafe; only the exact moved basenames are prefixes.
-	{"node", "agentexec/termhost", []string{"hostherdrcore_stream.go", "hostherdrcore_launch.go",
+	{"node", "node/agentexec/termhost", []string{"hostherdrcore_stream.go", "hostherdrcore_launch.go",
 		"hostherdr_launch.go", "hostherdr_layout.go", "hostherdr_sessions.go", "hostherdr_stream.go",
 		"hostherdr_watch.go", "orca_close_darwin.go", "orca_close_linux.go", "orca_close_other.go"}, nil},
 	// The lightweight provider/companion/discovery/disk/family/history/pane/resume/transcript cores (#34242) were
